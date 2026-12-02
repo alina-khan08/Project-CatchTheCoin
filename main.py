@@ -69,6 +69,12 @@ class GameTelemetryServer:
         self.event_log = []
         self.running = False
 
+    def start(self):
+        #Run server accept-loop in a separate thread
+        self.running = True
+        server_thread = threading.Thread(target=self._run_server, daemon=True)
+        server_thread.start()
+
     def _run_server(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv_sock:
             srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -89,6 +95,7 @@ class GameTelemetryServer:
                     client_handler.start()
                 except OSError:
                     break
+        
     def _handle_client(self, conn):
         with conn:
             data = conn.recv(1024)
@@ -106,6 +113,23 @@ class GameTelemetryServer:
                 response = {"status": "ERROR", "reason": "Invalid JSON"}
 
             conn.sendall(json.dumps(response).encode("utf-8"))
+
+def send_network_event_async(event_type, payload):
+    #Sends a client message to the server inside a worker thread so network I/O never blocks the Tkinter main UI loop
+    def _worker():
+        message = {"type": event_type, **payload}
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
+                client_sock.settimeout(1.0)
+                client_sock.connect((SERVER_HOST, SERVER_PORT))
+                client_sock.sendall(json.dumps(message).encode("utf-8"))
+                reply = client_sock.recv(1024).decode("utf-8")
+                # Optional debug output confirming server handler response
+                print(f"[Socket Client] Sent {event_type} -> Server replied: {reply}")
+        except OSError:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
 # -----------------------------
 # GAME OBJECT DICTIONARIES
 # -----------------------------
@@ -137,6 +161,10 @@ root = None
 canvas = None
 
 game_over = False
+
+#Level 4 progression and enemy list
+current_level = 1
+active_enemies = [enemy]
 
 #Global tracker for highscores and bonus calculations
 tracker = HighScoreTracker()
@@ -249,6 +277,16 @@ def check_collisions():
             high_score = player["score"]
             tracker.save(high_score)
 
+        #Send level/score progress asynchronously
+        send_network_event_async(
+            "LEVEL_UP",
+            {
+                "level": current_level,
+                "score": player["score"],
+                "active_enemies": len(active_enemies)
+            }
+        )
+
         # Generate another coin
 
 
@@ -256,16 +294,21 @@ def check_collisions():
         move_coin()
 
     # Check if enemy catches player
-
-    if (
-        player["x"] < enemy["x"] + ENEMY_SIZE
-        and player["x"] + PLAYER_SIZE > enemy["x"]
-        and player["y"] < enemy["y"] + ENEMY_SIZE
-        and player["y"] + PLAYER_SIZE > enemy["y"]
-    ):
-
-        game_over = True
-
+    for current_enemy in active_enemies:
+        if (
+            player["x"] < enemy["x"] + ENEMY_SIZE
+            and player["x"] + PLAYER_SIZE > enemy["x"]
+            and player["y"] < enemy["y"] + ENEMY_SIZE
+            and player["y"] + PLAYER_SIZE > enemy["y"]
+        ):
+            if not game_over:
+                game_over = True
+                #Notify server on game over
+                send_network_event_async(
+                    "GAME_OVER",
+                    {"final_level": current_level, "final_score": player["score"]}
+                )
+            break
 
 # -----------------------------
 # DRAW GAME
@@ -323,6 +366,16 @@ def draw_game():
     fill="black",
     font=("Arial", 14, "bold")
     )
+
+    # Display current level
+    canvas.create_text(
+        WIDTH / 2,
+        20,
+        text=f"Level: {current_level}/{MAX_LEVEL} (Enemies: {len(active_enemies)})",
+        fill="darkgreen",
+        font=("Arial", 14, "bold")
+    )
+    
 
     # Display game over message
 
