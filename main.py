@@ -166,11 +166,33 @@ game_over = False
 current_level = 1
 active_enemies = [enemy]
 
+# Stores queued enemy spawns for levels 2, 3, and 4 in First-In, First-Out order
+enemy_spawn_queue = deque()
+
 #Global tracker for highscores and bonus calculations
 tracker = HighScoreTracker()
 high_score = tracker.load()
 point_multiplier = 1
 selected_difficulty = 1
+
+# Instantiate background telemetry server
+telemetry_server = GameTelemetryServer()
+
+def init_enemy_queue(base_speed):
+    # Populates the FIFO queue with enemy configurations for Levels 2, 3, and 4
+    enemy_spawn_queue.clear()
+    spawn_corners = [
+        (0, HEIGHT - ENEMY_SIZE),          # Level 2 enemy spawn (bottom-left)
+        (WIDTH - ENEMY_SIZE, 0),           # Level 3 enemy spawn (top-right)
+        (WIDTH // 2, HEIGHT - ENEMY_SIZE)  # Level 4 enemy spawn (bottom-center)
+    ]
+    for idx, (sx, sy) in enumerate(spawn_corners, start=2):
+        enemy_spawn_queue.append({
+            "x": sx,
+            "y": sy,
+            "speed": base_speed,
+            "spawned_at_level": idx
+        })
 
 
 
@@ -276,6 +298,13 @@ def check_collisions():
         if player["score"] > high_score:
             high_score = player["score"]
             tracker.save(high_score)
+
+        # Each time the player catches a coin, advance 1 level (capped at 4) and dequeue 1 new enemy from enemy_spawn_queue.
+        if current_level < MAX_LEVEL:
+            current_level += 1
+            if enemy_spawn_queue:
+                next_enemy = enemy_spawn_queue.popleft()
+                active_enemies.append(next_enemy)
 
         #Send level/score progress asynchronously
         send_network_event_async(
@@ -412,10 +441,18 @@ def reset_game():
     player["y"] = 50
     player["score"] = 0
 
-    # Reset enemy (re-applying selected difficulty speed boost)
+    current_level = 1
+    base_speed = ENEMY_SPEED + (selected_difficulty - 1) * 2
+
+    #Reset primary enemy (re-applying selected difficulty speed boost)
     enemy["x"] = WIDTH - ENEMY_SIZE
     enemy["y"] = HEIGHT - ENEMY_SIZE
-    enemy["speed"] = ENEMY_SPEED + (selected_difficulty - 1) * 2
+    enemy["speed"] = base_speed
+
+    active_enemies = [enemy]
+    init_enemy_queue(base_speed)
+
+    
 
     # Reset coin
 
@@ -472,6 +509,11 @@ def main():
     # Calculates the bonus score using the recursive function
     point_multiplier = calculate_bonus(selected_difficulty)
     enemy["speed"] = ENEMY_SPEED + (selected_difficulty - 1) * 2
+
+    #Initialize Queue & Start Concurrent Socket Server
+    active_enemies = [enemy]
+    init_enemy_queue(base_speed)
+    telemetry_server.start()
 
    
     # Create game window
