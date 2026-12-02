@@ -1,8 +1,12 @@
 import argparse
+from collections import deque
 import json
+import math
 import os
-import tkinter as tk 
 import random
+import socket
+import threading
+import tkinter as tk 
 
 
 # -----------------------------
@@ -18,6 +22,13 @@ ENEMY_SIZE = 30
 
 PLAYER_SPEED = 20
 ENEMY_SPEED = 5
+
+#Making sure max level player can reach is 4
+MAX_LEVEL = 4
+
+#Network configuration 
+SERVER_HOST = "127.0.0.1"
+SERVER_PORT = 65432
 
 BACKGROUND_COLOR = "white"
 
@@ -51,6 +62,50 @@ def calculate_bonus(difficulty):
     return 1
   return 2 + calculate_bonus(difficulty - 1)
 
+class GameTelemetryServer:
+    def __init__(self, host=SERVER_HOST, port=SERVER_PORT):
+        self.host = host
+        self.port = port
+        self.event_log = []
+        self.running = False
+
+    def _run_server(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv_sock:
+            srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                srv_sock.bind((self.host, self.port))
+                srv_sock.listen()
+            except OSError:
+                # Port already bound if another instance is running
+                return
+
+            while self.running:
+                try:
+                    conn, addr = srv_sock.accept()
+                    # Handle each client connection concurrently in its own thread
+                    client_handler = threading.Thread(
+                        target=self._handle_client, args=(conn,), daemon=True
+                    )
+                    client_handler.start()
+                except OSError:
+                    break
+    def _handle_client(self, conn):
+        with conn:
+            data = conn.recv(1024)
+            if not data:
+                return
+            try:
+                message = json.loads(data.decode("utf-8"))
+                self.event_log.append(message)
+                response = {
+                    "status": "ACK",
+                    "logged_events": len(self.event_log),
+                    "received_type": message.get("type", "UNKNOWN")
+                }
+            except json.JSONDecodeError:
+                response = {"status": "ERROR", "reason": "Invalid JSON"}
+
+            conn.sendall(json.dumps(response).encode("utf-8"))
 # -----------------------------
 # GAME OBJECT DICTIONARIES
 # -----------------------------
