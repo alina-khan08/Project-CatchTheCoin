@@ -78,7 +78,7 @@ Worked example:
 
 | Student | Data structure | Algorithm strategy | Sockets | Concurrency |
 |---------|----------------|--------------------|---------|-------------|
-| Eva     |                |                    | 6f7e4b8 | ebe274      |
+| Eva     |  2c2c1e        |                    | 6f7e4b8 | ebe274      |
 | <name>  |                |                    |         |             |
 | <name>  |                |                    |         |             |
 | <name>  |                |                    |         |             |
