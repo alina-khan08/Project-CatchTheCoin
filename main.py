@@ -241,6 +241,28 @@ def move_coin():
 
     draw_game()
 
+def greedy_next_step(curr_enemy, target_player):
+    # Evaluates all 8 neighboring directional moves (plus staying still) and greedily selects the single immediate move that minimizes Euclidean distance to the player's current coordinates
+    spd = curr_enemy["speed"]
+    candidate_offsets = [
+        (-spd, -spd), (0, -spd), (spd, -spd),
+        (-spd, 0),    (0, 0),    (spd, 0),
+        (-spd, spd),  (0, spd),  (spd, spd)
+    ]
+
+    best_x = curr_enemy["x"]
+    best_y = curr_enemy["y"]
+    min_dist = float("inf")
+
+    for dx, dy in candidate_offsets:
+        nx = max(0, min(curr_enemy["x"] + dx, WIDTH - ENEMY_SIZE))
+        ny = max(0, min(curr_enemy["y"] + dy, HEIGHT - ENEMY_SIZE))
+        dist = math.hypot(target_player["x"] - nx, target_player["y"] - ny)
+        if dist < min_dist:
+            min_dist = dist
+            best_x, best_y = nx, ny
+
+    return best_x, best_y
 
 # -----------------------------
 # MOVE ENEMY (BASIC AI)
@@ -250,27 +272,12 @@ def move_enemy():
 
     if game_over:
         return
-
-    # Enemy moves toward the player's x position
-
-    if enemy["x"] < player["x"]:
-        enemy["x"] += enemy["speed"]
-
-    elif enemy["x"] > player["x"]:
-        enemy["x"] -= enemy["speed"]
-
-    # Enemy moves toward the player's y position
-
-    if enemy["y"] < player["y"]:
-        enemy["y"] += enemy["speed"]
-
-    elif enemy["y"] > player["y"]:
-        enemy["y"] -= enemy["speed"]
-
-    # Keep enemy inside the screen
-
-    enemy["x"] = max(0, min(enemy["x"], WIDTH - ENEMY_SIZE))
-    enemy["y"] = max(0, min(enemy["y"], HEIGHT - ENEMY_SIZE))
+        
+    # Moves every active enemy spawned across the current level (up to 4 enemies)
+    for current_enemy in active_enemies:
+        new_x, new_y = greedy_next_step(current_enemy, player)
+        current_enemy["x"] = new_x
+        current_enemy["y"] = new_y
 
 
 # -----------------------------
