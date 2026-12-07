@@ -138,24 +138,26 @@ class GameTelemetryServer:
                 message = json.loads(data.decode("utf-8"))
 
                 with self.lock:
-                    #save live position if message is a player move
-                if message.get("type") == "PLAYER_MOVE":
-                    pid = message.get("player_id")
-                    if pid:
-                        remote_players[pid] = {
-                            "x": message.get("x", 50),
-                            "y": message.get("y", 50),
-                            "score": message.get("score", 0),}
-                        
+                    if message.get("type") == "PLAYER_MOVE":
+                        pid = message.get("player_id")
+                        if pid:
+                            remote_players[pid] = {
+                                "x": message.get("x", 50),
+                                "y": message.get("y", 50),
+                                "score": message.get("score", 0),
+                            }
+
                     self.event_log.append(message)
                     event_count = len(self.event_log)
+                    players_snapshot = {
+                        pid: dict(pdata) for pid, pdata in remote_players.items()
+                    }
 
                 response = {
                     "status": "ACK",
                     "logged_events": event_count,
                     "received_type": message.get("type", "UNKNOWN"),
-                    #send back all connected players so every window updates
-                    "players": remote_players,
+                    "players": players_snapshot,
                 }
 
             except json.JSONDecodeError:
@@ -257,16 +259,16 @@ selected_difficulty = 1
 
 telemetry_server = GameTelemetryServer()
 
-#LIFO stack storing recent player positions for rewind/undo ability
-#stack to hold past (x, y) positions so player can undo moves
+# LIFO stack storing recent player positions for rewind/undo ability
 move_history_stack = []
-#max undos per round
+# max undos per round
 undo_charges = 3
 
-#holds live coords & score of other connected players
+# holds live coords & score of other connected players
 remote_players = {}
-#random id for this client window
+# random id for this client window
 player_id = f"P{random.randint(100, 999)}"
+
 
 # -----------------------------
 # INITIALIZE ENEMY QUEUE
@@ -384,10 +386,10 @@ def move_player(event):
     if game_over:
         return
 
-    #save current spot onto stack before moving
+    # save current spot onto stack before moving
     if event.keysym in ("Up", "Down", "Left", "Right"):
         move_history_stack.append((player["x"], player["y"]))
-        #keep stack max 15 moves so it doesnt get huge
+        # keep stack max 15 moves so it doesnt get huge
         if len(move_history_stack) > 15:
             move_history_stack.pop(0)
 
@@ -423,29 +425,25 @@ def move_player(event):
 def undo_last_move(event=None):
     '''
     function: "undo_last_move(event)"
-    - check if game is over first
-    - if stack has moves & undo_charges > 0, pop last (x, y) off stack
-    - move player back to that spot & subtract 1 charge
-    - tell server abt the undo & redraw screen
+- check if game is over first
+- if stack has moves & undo_charges > 0, pop last (x, y) off stack
+- move player back to that spot & subtract 1 charge
+- tell server abt the undo & redraw screen
     '''
     global undo_charges
-    #cant undo if game already ended
     if game_over:
         return
-    #only undo if stack isnt empty & we still have charges left
     if len(move_history_stack) > 0 and undo_charges > 0:
-        #pop most recent position off stack
         prev_x, prev_y = move_history_stack.pop()
         player["x"] = prev_x
         player["y"] = prev_y
         undo_charges -= 1
-        #send undo event to server in background
         send_network_event_async(
             "PLAYER_UNDO",
             {"x": prev_x, "y": prev_y, "charges_left": undo_charges},
         )
-        #redraw screen so player sees old spot asap
         draw_game()
+
 
 # -----------------------------
 # MOVE COIN
@@ -454,26 +452,23 @@ def undo_last_move(event=None):
 def dp_best_coin_spot():
     '''
     function: "dp_best_coin_spot()"
-    - split screen into 50x50 grid cells & make 2d dp table
-    - loop thru every cell & find closest distance to any enemy or obstacle
-    - use dp formula combining cell safety + best top/left neighbor score
-    - pick cell with highest score & return its (x, y) spot
-    - time: O(R * C * E), space: O(R * C)
+- split screen into 50x50 grid cells & make 2d dp table
+- loop thru every cell & find closest distance to any enemy or obstacle
+- use dp formula combining cell safety + best top/left neighbor score
+- pick cell with highest score & return its (x, y) spot
+- time: O(R * C * E), space: O(R * C)
     '''
     cell_size = 50
     grid_cols = WIDTH // cell_size
     grid_rows = HEIGHT // cell_size
 
-    #2d dp table storing safety score for each grid cell
     dp = [[0.0 for _ in range(grid_cols)] for _ in range(grid_rows)]
 
     for r in range(grid_rows):
         for c in range(grid_cols):
-            #get center pixel of current cell
             cx = c * cell_size + cell_size // 2
             cy = r * cell_size + cell_size // 2
 
-            #find min distance from this cell to any enemy or obstacle
             min_threat_dist = float("inf")
             for curr_enemy in active_enemies:
                 dist = math.hypot(cx - curr_enemy["x"], cy - curr_enemy["y"])
@@ -482,7 +477,6 @@ def dp_best_coin_spot():
                 dist = math.hypot(cx - obs["x"], cy - obs["y"])
                 min_threat_dist = min(min_threat_dist, dist)
 
-            #dp step: combine local safety with best neighbor above or left
             best_neighbor = 0.0
             if r > 0:
                 best_neighbor = max(best_neighbor, dp[r - 1][c])
@@ -491,7 +485,6 @@ def dp_best_coin_spot():
 
             dp[r][c] = min_threat_dist + 0.25 * best_neighbor
 
-    #loop thru dp table to find cell with highest safety score
     best_r, best_c = 0, 0
     best_score = -1.0
     for r in range(grid_rows):
@@ -500,15 +493,12 @@ def dp_best_coin_spot():
                 best_score = dp[r][c]
                 best_r, best_c = r, c
 
-    #turn grid cell back into pixel coords inside screen bounds
     best_x = max(0, min(best_c * cell_size + 10, WIDTH - COIN_SIZE))
     best_y = max(0, min(best_r * cell_size + 10, HEIGHT - COIN_SIZE))
     return best_x, best_y
 
 
-
 def move_coin():
-    #use dp function to put coin in safest spot away from enemies
     coin["x"], coin["y"] = dp_best_coin_spot()
     draw_game()
 
@@ -621,11 +611,7 @@ def check_collisions():
         COIN_SIZE
     ):
 
-        # Apply difficulty bonus to score.
-
         player["score"] += point_multiplier
-
-        # Save high score if a new record is achieved.
 
         if player["score"] > high_score:
 
@@ -633,13 +619,9 @@ def check_collisions():
 
             tracker.save(high_score)
 
-        # Advance to the next level.
-
         if current_level < MAX_LEVEL:
 
             current_level += 1
-
-            # Level 2: Spawn one additional enemy.
 
             if current_level == 2:
 
@@ -649,19 +631,13 @@ def check_collisions():
 
                     active_enemies.append(next_enemy)
 
-            # Level 3: Introduce moving obstacles.
-
             elif current_level == 3:
 
                 configure_obstacles(3)
 
-            # Level 4: Introduce another obstacle and increase speed.
-
             elif current_level == 4:
 
                 configure_obstacles(4)
-
-        # Send progress information to the server.
 
         send_network_event_async(
             "LEVEL_UP",
@@ -672,8 +648,6 @@ def check_collisions():
                 "active_obstacles": len(obstacles)
             }
         )
-
-        # Generate a new coin.
 
         move_coin()
 
@@ -738,6 +712,7 @@ def end_game():
             }
         )
 
+
 # -----------------------------
 # DRAW GAME
 # -----------------------------
@@ -756,14 +731,21 @@ def draw_game():
         fill="blue"
     )
 
-    #draw any other connected players in green
-    for pid, pdata in list(remote_players.items()):
+    # Draw any other connected players in green
+
+    with telemetry_server.lock:
+        other_players = [
+            (pid, dict(pdata))
+            for pid, pdata in remote_players.items()
+            if pid != player_id
+        ]
+
+    for pid, pdata in other_players:
         canvas.create_rectangle(
             pdata["x"], pdata["y"],
             pdata["x"] + PLAYER_SIZE, pdata["y"] + PLAYER_SIZE,
             fill="green", outline="darkgreen",
         )
-        #show other players id & score above their square
         canvas.create_text(
             pdata["x"] + PLAYER_SIZE // 2, pdata["y"] - 8,
             text=f"{pid} ({pdata['score']})", fill="darkgreen", font=("Arial", 9, "bold"),
@@ -923,27 +905,18 @@ def reset_game():
     global obstacles
     global undo_charges
 
-    # Reset player
-
     player["x"] = 50
     player["y"] = 50
     player["score"] = 0
 
-    #clear old move history & reset undo charges
     move_history_stack.clear()
     undo_charges = 3
 
-    # Reset level
-
     current_level = 1
-
-    # Calculate enemy speed based on difficulty
 
     base_speed = ENEMY_SPEED + (
         selected_difficulty - 1
     ) * 2
-
-    # Reset primary enemy
 
     enemy["x"] = WIDTH - ENEMY_SIZE
     enemy["y"] = HEIGHT - ENEMY_SIZE
@@ -951,22 +924,14 @@ def reset_game():
 
     active_enemies = [enemy]
 
-    # Reset enemy queue
-
     init_enemy_queue(base_speed)
 
-    # Remove all obstacles
-
     obstacles.clear()
-
-    # Reset coin
 
     coin["x"] = 300
     coin["y"] = 200
 
     move_coin()
-
-    # Restart game
 
     game_over = False
 
@@ -981,66 +946,53 @@ def game_loop():
 
     if not game_over:
 
-        # Move enemies
-
         move_enemy()
-
-        # Move obstacles
 
         move_obstacles()
 
-        # Check collisions
-
         check_collisions()
 
-        # Draw updated game
-
         draw_game()
-
-    # Schedule next game loop
 
     root.after(100, game_loop)
 
 
 # -----------------------------
-# MAIN FUNCTION
+# MULTIPLAYER SYNC THREAD
 # -----------------------------
 
 def sync_players_thread():
     '''
     function: "sync_players_thread()"
-    - runs in a background thread so sockets dont freeze the game screen
-    - keeps sending our (x, y, score) to the server & gets back other players
+- runs in a background thread so sockets dont freeze the game screen
+- keeps sending our (x, y, score) to the server & gets back other players
     '''
     def worker():
-        while not game_over:
+        while True:
             try:
-                #connect to server & send our current spot
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(0.5)
-                sock.connect((SERVER_HOST, SERVER_PORT))
-                msg = {
-                    "type": "PLAYER_MOVE",
-                    "player_id": player_id,
-                    "x": player["x"],
-                    "y": player["y"],
-                    "score": player["score"],
-                }
-                sock.sendall(json.dumps(msg).encode("utf-8"))
-                #read server reply & save other players coords
-                reply = json.loads(sock.recv(4096).decode("utf-8"))
-                sock.close()
-                for pid, pdata in reply.get("players", {}).items():
-                    if pid != player_id:
-                        remote_players[pid] = pdata
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(0.5)
+                    sock.connect((SERVER_HOST, SERVER_PORT))
+                    msg = {
+                        "type": "PLAYER_MOVE",
+                        "player_id": player_id,
+                        "x": player["x"],
+                        "y": player["y"],
+                        "score": player["score"],
+                    }
+                    sock.sendall(json.dumps(msg).encode("utf-8"))
+                    reply = json.loads(sock.recv(4096).decode("utf-8"))
+
+                with telemetry_server.lock:
+                    for pid, pdata in reply.get("players", {}).items():
+                        if pid != player_id:
+                            remote_players[pid] = pdata
             except Exception:
                 pass
-            #pause briefly before next update
             time.sleep(0.1)
-    #start daemon thread so it closes automatically when game exits
+
     t = threading.Thread(target=worker, daemon=True)
     t.start()
-
 
 
 def main():
@@ -1050,8 +1002,6 @@ def main():
     global point_multiplier
     global selected_difficulty
     global active_enemies
-
-    # Command-line arguments
 
     parser = argparse.ArgumentParser(
         description="Catch the Coin"
@@ -1068,13 +1018,9 @@ def main():
 
     selected_difficulty = args.difficulty
 
-    # Calculate recursive score multiplier
-
     point_multiplier = calculate_bonus(
         selected_difficulty
     )
-
-    # Calculate enemy speed
 
     base_speed = ENEMY_SPEED + (
         selected_difficulty - 1
@@ -1082,28 +1028,19 @@ def main():
 
     enemy["speed"] = base_speed
 
-    # Initialize enemy queue
-
     active_enemies = [enemy]
 
     init_enemy_queue(base_speed)
 
-    # Start background TCP server
-
     telemetry_server.start()
 
-    #start background thread for multiplayer sync
     sync_players_thread()
-
-    # Create game window
 
     root = tk.Tk()
 
     root.title("Catch the Coin")
 
     root.resizable(False, False)
-
-    # Create canvas
 
     canvas = tk.Canvas(
         root,
@@ -1113,8 +1050,6 @@ def main():
     )
 
     canvas.pack()
-
-    # Instructions
 
     instructions = tk.Label(
         root,
@@ -1129,8 +1064,6 @@ def main():
 
     instructions.pack(pady=5)
 
-    # Restart button
-
     restart_button = tk.Button(
         root,
         text="Restart Game",
@@ -1139,25 +1072,17 @@ def main():
 
     restart_button.pack(pady=5)
 
-    # Keyboard controls
-
     root.bind("<Up>", move_player)
     root.bind("<Down>", move_player)
     root.bind("<Left>", move_player)
     root.bind("<Right>", move_player)
-    
+
     root.bind("<z>", undo_last_move)
     root.bind("<Z>", undo_last_move)
 
-    # Draw initial game
-
     draw_game()
 
-    # Start game loop
-
     root.after(100, game_loop)
-
-    # Keep window running
 
     root.mainloop()
 
