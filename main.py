@@ -245,6 +245,12 @@ selected_difficulty = 1
 
 telemetry_server = GameTelemetryServer()
 
+#LIFO stack storing recent player positions for rewind/undo ability
+#stack to hold past (x, y) positions so player can undo moves
+move_history_stack = []
+#max undos per round
+undo_charges = 3
+
 # -----------------------------
 # INITIALIZE ENEMY QUEUE
 # -----------------------------
@@ -361,6 +367,13 @@ def move_player(event):
     if game_over:
         return
 
+    #save current spot onto stack before moving
+    if event.keysym in ("Up", "Down", "Left", "Right"):
+        move_history_stack.append((player["x"], player["y"]))
+        #keep stack max 15 moves so it doesnt get huge
+        if len(move_history_stack) > 15:
+            move_history_stack.pop(0)
+
     if event.keysym == "Up":
         player["y"] -= player["speed"]
 
@@ -389,6 +402,33 @@ def move_player(event):
 
     draw_game()
 
+
+def undo_last_move(event=None):
+    '''
+    function: "undo_last_move(event)"
+    - check if game is over first
+    - if stack has moves & undo_charges > 0, pop last (x, y) off stack
+    - move player back to that spot & subtract 1 charge
+    - tell server abt the undo & redraw screen
+    '''
+    global undo_charges
+    #cant undo if game already ended
+    if game_over:
+        return
+    #only undo if stack isnt empty & we still have charges left
+    if len(move_history_stack) > 0 and undo_charges > 0:
+        #pop most recent position off stack
+        prev_x, prev_y = move_history_stack.pop()
+        player["x"] = prev_x
+        player["y"] = prev_y
+        undo_charges -= 1
+        #send undo event to server in background
+        send_network_event_async(
+            "PLAYER_UNDO",
+            {"x": prev_x, "y": prev_y, "charges_left": undo_charges},
+        )
+        #redraw screen so player sees old spot asap
+        draw_game()
 
 # -----------------------------
 # MOVE COIN
@@ -804,12 +844,17 @@ def reset_game():
     global current_level
     global active_enemies
     global obstacles
+    global undo_charges
 
     # Reset player
 
     player["x"] = 50
     player["y"] = 50
     player["score"] = 0
+
+    #clear old move history & reset undo charges
+    move_history_stack.clear()
+    undo_charges = 3
 
     # Reset level
 
@@ -983,6 +1028,9 @@ def main():
     root.bind("<Down>", move_player)
     root.bind("<Left>", move_player)
     root.bind("<Right>", move_player)
+    
+    root.bind("<z>", undo_last_move)
+    root.bind("<Z>", undo_last_move)
 
     # Draw initial game
 
