@@ -5,6 +5,7 @@ import math
 import os
 import random
 import socket
+import time
 import threading
 import tkinter as tk
 
@@ -1005,6 +1006,43 @@ def game_loop():
 # MAIN FUNCTION
 # -----------------------------
 
+def sync_players_thread():
+    '''
+    function: "sync_players_thread()"
+    - runs in a background thread so sockets dont freeze the game screen
+    - keeps sending our (x, y, score) to the server & gets back other players
+    '''
+    def worker():
+        while not game_over:
+            try:
+                #connect to server & send our current spot
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(0.5)
+                sock.connect((SERVER_HOST, SERVER_PORT))
+                msg = {
+                    "type": "PLAYER_MOVE",
+                    "player_id": player_id,
+                    "x": player["x"],
+                    "y": player["y"],
+                    "score": player["score"],
+                }
+                sock.sendall(json.dumps(msg).encode("utf-8"))
+                #read server reply & save other players coords
+                reply = json.loads(sock.recv(4096).decode("utf-8"))
+                sock.close()
+                for pid, pdata in reply.get("players", {}).items():
+                    if pid != player_id:
+                        remote_players[pid] = pdata
+            except Exception:
+                pass
+            #pause briefly before next update
+            time.sleep(0.1)
+    #start daemon thread so it closes automatically when game exits
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+
+
+
 def main():
 
     global root
@@ -1053,6 +1091,9 @@ def main():
     # Start background TCP server
 
     telemetry_server.start()
+
+    #start background thread for multiplayer sync
+    sync_players_thread()
 
     # Create game window
 
