@@ -434,18 +434,65 @@ def undo_last_move(event=None):
 # MOVE COIN
 # -----------------------------
 
+def dp_best_coin_spot():
+    '''
+    function: "dp_best_coin_spot()"
+    - split screen into 50x50 grid cells & make 2d dp table
+    - loop thru every cell & find closest distance to any enemy or obstacle
+    - use dp formula combining cell safety + best top/left neighbor score
+    - pick cell with highest score & return its (x, y) spot
+    - time: O(R * C * E), space: O(R * C)
+    '''
+    cell_size = 50
+    grid_cols = WIDTH // cell_size
+    grid_rows = HEIGHT // cell_size
+
+    #2d dp table storing safety score for each grid cell
+    dp = [[0.0 for _ in range(grid_cols)] for _ in range(grid_rows)]
+
+    for r in range(grid_rows):
+        for c in range(grid_cols):
+            #get center pixel of current cell
+            cx = c * cell_size + cell_size // 2
+            cy = r * cell_size + cell_size // 2
+
+            #find min distance from this cell to any enemy or obstacle
+            min_threat_dist = float("inf")
+            for curr_enemy in active_enemies:
+                dist = math.hypot(cx - curr_enemy["x"], cy - curr_enemy["y"])
+                min_threat_dist = min(min_threat_dist, dist)
+            for obs in obstacles:
+                dist = math.hypot(cx - obs["x"], cy - obs["y"])
+                min_threat_dist = min(min_threat_dist, dist)
+
+            #dp step: combine local safety with best neighbor above or left
+            best_neighbor = 0.0
+            if r > 0:
+                best_neighbor = max(best_neighbor, dp[r - 1][c])
+            if c > 0:
+                best_neighbor = max(best_neighbor, dp[r][c - 1])
+
+            dp[r][c] = min_threat_dist + 0.25 * best_neighbor
+
+    #loop thru dp table to find cell with highest safety score
+    best_r, best_c = 0, 0
+    best_score = -1.0
+    for r in range(grid_rows):
+        for c in range(grid_cols):
+            if dp[r][c] > best_score:
+                best_score = dp[r][c]
+                best_r, best_c = r, c
+
+    #turn grid cell back into pixel coords inside screen bounds
+    best_x = max(0, min(best_c * cell_size + 10, WIDTH - COIN_SIZE))
+    best_y = max(0, min(best_r * cell_size + 10, HEIGHT - COIN_SIZE))
+    return best_x, best_y
+
+
+
 def move_coin():
-
-    coin["x"] = random.randint(
-        0,
-        WIDTH - COIN_SIZE
-    )
-
-    coin["y"] = random.randint(
-        0,
-        HEIGHT - COIN_SIZE
-    )
-
+    #use dp function to put coin in safest spot away from enemies
+    coin["x"], coin["y"] = dp_best_coin_spot()
     draw_game()
 
 
