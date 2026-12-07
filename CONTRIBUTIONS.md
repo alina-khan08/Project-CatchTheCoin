@@ -79,7 +79,7 @@ Worked example:
 | Student | Data structure | Algorithm strategy | Sockets | Concurrency |
 |---------|----------------|--------------------|---------|-------------|
 | Eva     |  2c2c1e        |    d8f0d79         | 6f7e4b8 | ebe274      |
-| <name>  |                |                    |         |             |
+| Rida    |  98d6899       |    0a4ccb7         | 264c278 | d8e7e29     |
 | <name>  |                |                    |         |             |
 | <name>  |                |                    |         |             |
 | <name>  |                |                    |         |             |
