@@ -23,24 +23,24 @@ ENEMY_SIZE = 30
 PLAYER_SPEED = 20
 ENEMY_SPEED = 5
 
-#Making sure max level player can reach is 4
 MAX_LEVEL = 4
 
-#Network configuration
 SERVER_HOST = "127.0.0.1"
 SERVER_PORT = 65432
 
 BACKGROUND_COLOR = "white"
 
 
-# Object oriented programming for high score
+# -----------------------------
+# HIGH SCORE TRACKER (OOP)
+# -----------------------------
+
 class HighScoreTracker:
-    # Reads and writes the highscore onto the disk
+
     def __init__(self, filename="highscore.json"):
         self.filename = filename
 
     def load(self):
-        # Reads the highscore from JSON
         if os.path.exists(self.filename):
             try:
                 with open(self.filename, "r") as f:
@@ -50,96 +50,147 @@ class HighScoreTracker:
         return 0
 
     def save(self, score):
-        # Write the high score to JSON
         with open(self.filename, "w") as f:
             json.dump({"high_score": score}, f, indent=4)
 
 
-############
+# -----------------------------
 # RECURSION
-############
+# -----------------------------
+
 def calculate_bonus(difficulty):
-    # Recursively calculates score multiplier based on difficulty level (1 to 5)
+
     if difficulty <= 1:
         return 1
+
     return 2 + calculate_bonus(difficulty - 1)
 
 
+# -----------------------------
+# NETWORKING / TCP SERVER
+# -----------------------------
+
 class GameTelemetryServer:
-    """
-    Concurrent TCP server running on a background daemon thread.
-    Listens for LEVEL_UP and GAME_OVER messages from the game client
-    and sends back an acknowledgment message.
-    """
+
     def __init__(self, host=SERVER_HOST, port=SERVER_PORT):
         self.host = host
         self.port = port
         self.event_log = []
         self.running = False
+        self.lock = threading.Lock()
 
     def start(self):
-        # Run server accept-loop in a separate thread
+
         self.running = True
-        server_thread = threading.Thread(target=self._run_server, daemon=True)
+
+        server_thread = threading.Thread(
+            target=self._run_server,
+            daemon=True
+        )
+
         server_thread.start()
 
     def _run_server(self):
-        # Bind TCP socket and listen for client messages
+
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv_sock:
-            srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+            srv_sock.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_REUSEADDR,
+                1
+            )
+
             try:
                 srv_sock.bind((self.host, self.port))
                 srv_sock.listen()
+
             except OSError:
-                # Port already bound if another instance is running
                 return
 
             while self.running:
+
                 try:
                     conn, addr = srv_sock.accept()
-                    # Handle each client connection concurrently in its own thread
+
                     client_handler = threading.Thread(
-                        target=self._handle_client, args=(conn,), daemon=True
+                        target=self._handle_client,
+                        args=(conn,),
+                        daemon=True
                     )
+
                     client_handler.start()
+
                 except OSError:
                     break
 
     def _handle_client(self, conn):
+
         with conn:
+
             data = conn.recv(1024)
+
             if not data:
                 return
+
             try:
+
                 message = json.loads(data.decode("utf-8"))
-                self.event_log.append(message)
+
+                with self.lock:
+                    self.event_log.append(message)
+                    event_count = len(self.event_log)
+
                 response = {
                     "status": "ACK",
-                    "logged_events": len(self.event_log),
+                    "logged_events": event_count,
                     "received_type": message.get("type", "UNKNOWN")
                 }
+
             except json.JSONDecodeError:
-                response = {"status": "ERROR", "reason": "Invalid JSON"}
+
+                response = {
+                    "status": "ERROR",
+                    "reason": "Invalid JSON"
+                }
 
             conn.sendall(json.dumps(response).encode("utf-8"))
 
 
 def send_network_event_async(event_type, payload):
-    # Sends a client message to the server inside a worker thread so network I/O never blocks the Tkinter main UI loop.
+
     def _worker():
-        message = {"type": event_type, **payload}
+
+        message = {
+            "type": event_type,
+            **payload
+        }
+
         try:
+
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
+
                 client_sock.settimeout(1.0)
+
                 client_sock.connect((SERVER_HOST, SERVER_PORT))
-                client_sock.sendall(json.dumps(message).encode("utf-8"))
+
+                client_sock.sendall(
+                    json.dumps(message).encode("utf-8")
+                )
+
                 reply = client_sock.recv(1024).decode("utf-8")
-                # Optional debug output confirming server handler response
-                print(f"[Socket Client] Sent {event_type} -> Server replied: {reply}")
+
+                print(
+                    f"[Socket Client] Sent {event_type} "
+                    f"-> Server replied: {reply}"
+                )
+
         except OSError:
             pass
 
-    threading.Thread(target=_worker, daemon=True).start()
+    threading.Thread(
+        target=_worker,
+        daemon=True
+    ).start()
 
 
 # -----------------------------
@@ -174,39 +225,131 @@ canvas = None
 
 game_over = False
 
-# Level 4 Progression & Enemy List
 current_level = 1
+
 active_enemies = [enemy]
 
-# Stores queued enemy spawns for levels 2, 3, and 4 in First-In, First-Out order
+# FIFO queue for the additional enemy at Level 2
 enemy_spawn_queue = deque()
 
-# Global tracker for highscores and bonus calculations
+# Stores moving obstacles
+obstacles = []
+
 tracker = HighScoreTracker()
+
 high_score = tracker.load()
+
 point_multiplier = 1
+
 selected_difficulty = 1
 
-# Instantiate background telemetry server
 telemetry_server = GameTelemetryServer()
 
+# -----------------------------
+# INITIALIZE ENEMY QUEUE
+# -----------------------------
 
 def init_enemy_queue(base_speed):
-    #Populates the FIFO queue with enemy configurations for Levels 2, 3, and 4
-    
+
     enemy_spawn_queue.clear()
-    spawn_corners = [
-        (0, HEIGHT - ENEMY_SIZE),          # Level 2 enemy spawn (bottom-left)
-        (WIDTH - ENEMY_SIZE, 0),           # Level 3 enemy spawn (top-right)
-        (WIDTH // 2, HEIGHT - ENEMY_SIZE)  # Level 4 enemy spawn (bottom-center)
-    ]
-    for idx, (sx, sy) in enumerate(spawn_corners, start=2):
-        enemy_spawn_queue.append({
-            "x": sx,
-            "y": sy,
-            "speed": base_speed,
-            "spawned_at_level": idx
+
+    # Only one additional enemy is introduced at Level 2.
+    # Levels 3 and 4 introduce obstacles instead.
+
+    enemy_spawn_queue.append({
+        "x": 0,
+        "y": HEIGHT - ENEMY_SIZE,
+        "speed": base_speed,
+        "spawned_at_level": 2
+    })
+
+
+# -----------------------------
+# OBSTACLE SYSTEM
+# -----------------------------
+
+def configure_obstacles(level):
+
+    global obstacles
+
+    if level == 3:
+
+        # Introduce the first moving obstacle.
+
+        obstacles = [
+            {
+                "x": 150,
+                "y": 250,
+                "width": 120,
+                "height": 20,
+                "speed_x": 4 + selected_difficulty,
+                "speed_y": 0
+            }
+        ]
+
+        print("Level 3: Moving obstacle introduced!")
+
+    elif level == 4:
+
+        # Increase the speed of the first obstacle.
+
+        for obstacle in obstacles:
+            obstacle["speed_x"] *= 1.5
+            obstacle["speed_y"] *= 1.5
+
+        # Introduce a second obstacle moving vertically.
+
+        obstacles.append({
+            "x": 450,
+            "y": 100,
+            "width": 20,
+            "height": 120,
+            "speed_x": 0,
+            "speed_y": 4 + selected_difficulty
         })
+
+        print("Level 4: Second moving obstacle introduced!")
+
+
+# -----------------------------
+# MOVE OBSTACLES
+# -----------------------------
+
+def move_obstacles():
+
+    for obstacle in obstacles:
+
+        # Move horizontally
+
+        obstacle["x"] += obstacle["speed_x"]
+
+        # Move vertically
+
+        obstacle["y"] += obstacle["speed_y"]
+
+        # Bounce off left and right boundaries
+
+        if obstacle["x"] <= 0:
+
+            obstacle["x"] = 0
+            obstacle["speed_x"] *= -1
+
+        elif obstacle["x"] + obstacle["width"] >= WIDTH:
+
+            obstacle["x"] = WIDTH - obstacle["width"]
+            obstacle["speed_x"] *= -1
+
+        # Bounce off top and bottom boundaries
+
+        if obstacle["y"] <= 0:
+
+            obstacle["y"] = 0
+            obstacle["speed_y"] *= -1
+
+        elif obstacle["y"] + obstacle["height"] >= HEIGHT:
+
+            obstacle["y"] = HEIGHT - obstacle["height"]
+            obstacle["speed_y"] *= -1
 
 
 # -----------------------------
@@ -217,8 +360,6 @@ def move_player(event):
 
     if game_over:
         return
-
-    # Move player using arrow keys
 
     if event.keysym == "Up":
         player["y"] -= player["speed"]
@@ -234,10 +375,18 @@ def move_player(event):
 
     # Prevent player from leaving the screen
 
-    player["x"] = max(0, min(player["x"], WIDTH - PLAYER_SIZE))
-    player["y"] = max(0, min(player["y"], HEIGHT - PLAYER_SIZE))
+    player["x"] = max(
+        0,
+        min(player["x"], WIDTH - PLAYER_SIZE)
+    )
+
+    player["y"] = max(
+        0,
+        min(player["y"], HEIGHT - PLAYER_SIZE)
+    )
 
     check_collisions()
+
     draw_game()
 
 
@@ -247,18 +396,27 @@ def move_player(event):
 
 def move_coin():
 
-    # Generate a new random coin position
+    coin["x"] = random.randint(
+        0,
+        WIDTH - COIN_SIZE
+    )
 
-    coin["x"] = random.randint(0, WIDTH - COIN_SIZE)
-    coin["y"] = random.randint(0, HEIGHT - COIN_SIZE)
+    coin["y"] = random.randint(
+        0,
+        HEIGHT - COIN_SIZE
+    )
 
     draw_game()
 
 
+# -----------------------------
+# GREEDY ENEMY ALGORITHM
+# -----------------------------
 
 def greedy_next_step(curr_enemy, target_player):
-    #Evaluates all 8 neighboring directional moves (plus staying still) and greedily selects the single immediate move that minimizes Euclidean distance to the player's current coordinates.
+
     spd = curr_enemy["speed"]
+
     candidate_offsets = [
         (-spd, -spd), (0, -spd), (spd, -spd),
         (-spd, 0),    (0, 0),    (spd, 0),
@@ -267,21 +425,38 @@ def greedy_next_step(curr_enemy, target_player):
 
     best_x = curr_enemy["x"]
     best_y = curr_enemy["y"]
+
     min_dist = float("inf")
 
     for dx, dy in candidate_offsets:
-        nx = max(0, min(curr_enemy["x"] + dx, WIDTH - ENEMY_SIZE))
-        ny = max(0, min(curr_enemy["y"] + dy, HEIGHT - ENEMY_SIZE))
-        dist = math.hypot(target_player["x"] - nx, target_player["y"] - ny)
+
+        nx = max(
+            0,
+            min(curr_enemy["x"] + dx, WIDTH - ENEMY_SIZE)
+        )
+
+        ny = max(
+            0,
+            min(curr_enemy["y"] + dy, HEIGHT - ENEMY_SIZE)
+        )
+
+        dist = math.hypot(
+            target_player["x"] - nx,
+            target_player["y"] - ny
+        )
+
         if dist < min_dist:
+
             min_dist = dist
-            best_x, best_y = nx, ny
+
+            best_x = nx
+            best_y = ny
 
     return best_x, best_y
 
 
 # -----------------------------
-# MOVE ENEMY (BASIC AI)
+# MOVE ENEMIES
 # -----------------------------
 
 def move_enemy():
@@ -289,11 +464,29 @@ def move_enemy():
     if game_over:
         return
 
-    # Moves every active enemy spawned across the current level (up to 4 enemies)
     for current_enemy in active_enemies:
-        new_x, new_y = greedy_next_step(current_enemy, player)
+
+        new_x, new_y = greedy_next_step(
+            current_enemy,
+            player
+        )
+
         current_enemy["x"] = new_x
         current_enemy["y"] = new_y
+
+
+# -----------------------------
+# COLLISION DETECTION
+# -----------------------------
+
+def rectangles_overlap(x1, y1, w1, h1, x2, y2, w2, h2):
+
+    return (
+        x1 < x2 + w2
+        and x1 + w1 > x2
+        and y1 < y2 + h2
+        and y1 + h1 > y2
+    )
 
 
 # -----------------------------
@@ -302,66 +495,144 @@ def move_enemy():
 
 def check_collisions():
 
-    global game_over, high_score, current_level
+    global game_over
+    global high_score
+    global current_level
 
-    # Check if player touches coin
+    if game_over:
+        return
 
-    if (
-        player["x"] < coin["x"] + COIN_SIZE
-        and player["x"] + PLAYER_SIZE > coin["x"]
-        and player["y"] < coin["y"] + COIN_SIZE
-        and player["y"] + PLAYER_SIZE > coin["y"]
+    # -------------------------
+    # PLAYER AND COIN COLLISION
+    # -------------------------
+
+    if rectangles_overlap(
+        player["x"],
+        player["y"],
+        PLAYER_SIZE,
+        PLAYER_SIZE,
+        coin["x"],
+        coin["y"],
+        COIN_SIZE,
+        COIN_SIZE
     ):
 
-        # Increase score
+        # Apply difficulty bonus to score.
 
-        player["score"] += 1
+        player["score"] += point_multiplier
 
-        # Save high score to file using the object oriented programming tracker if the record is broken
+        # Save high score if a new record is achieved.
+
         if player["score"] > high_score:
+
             high_score = player["score"]
+
             tracker.save(high_score)
 
-        
-        # Each time the player catches a coin, advance 1 level (capped at 4)and dequeue 1 new enemy from enemy_spawn_queue.
-        if current_level < MAX_LEVEL:
-            current_level += 1
-            if enemy_spawn_queue:
-                next_enemy = enemy_spawn_queue.popleft()
-                active_enemies.append(next_enemy)
+        # Advance to the next level.
 
-        # Send level/score progress asynchronously
+        if current_level < MAX_LEVEL:
+
+            current_level += 1
+
+            # Level 2: Spawn one additional enemy.
+
+            if current_level == 2:
+
+                if enemy_spawn_queue:
+
+                    next_enemy = enemy_spawn_queue.popleft()
+
+                    active_enemies.append(next_enemy)
+
+            # Level 3: Introduce moving obstacles.
+
+            elif current_level == 3:
+
+                configure_obstacles(3)
+
+            # Level 4: Introduce another obstacle and increase speed.
+
+            elif current_level == 4:
+
+                configure_obstacles(4)
+
+        # Send progress information to the server.
+
         send_network_event_async(
             "LEVEL_UP",
             {
                 "level": current_level,
                 "score": player["score"],
-                "active_enemies": len(active_enemies)
+                "active_enemies": len(active_enemies),
+                "active_obstacles": len(obstacles)
             }
         )
 
-        # Generate another coin
+        # Generate a new coin.
 
         move_coin()
 
-    # Check if any active enemy catches player
+    # -------------------------
+    # PLAYER AND ENEMY COLLISION
+    # -------------------------
 
     for current_enemy in active_enemies:
-        if (
-            player["x"] < current_enemy["x"] + ENEMY_SIZE
-            and player["x"] + PLAYER_SIZE > current_enemy["x"]
-            and player["y"] < current_enemy["y"] + ENEMY_SIZE
-            and player["y"] + PLAYER_SIZE > current_enemy["y"]
-        ):
-            if not game_over:
-                game_over = True
-                # Notify server on game over
-                send_network_event_async(
-                    "GAME_OVER",
-                    {"final_level": current_level, "final_score": player["score"]}
-                )
-            break
 
+        if rectangles_overlap(
+            player["x"],
+            player["y"],
+            PLAYER_SIZE,
+            PLAYER_SIZE,
+            current_enemy["x"],
+            current_enemy["y"],
+            ENEMY_SIZE,
+            ENEMY_SIZE
+        ):
+
+            end_game()
+            return
+
+    # -------------------------
+    # PLAYER AND OBSTACLE COLLISION
+    # -------------------------
+
+    for obstacle in obstacles:
+
+        if rectangles_overlap(
+            player["x"],
+            player["y"],
+            PLAYER_SIZE,
+            PLAYER_SIZE,
+            obstacle["x"],
+            obstacle["y"],
+            obstacle["width"],
+            obstacle["height"]
+        ):
+
+            end_game()
+            return
+
+
+# -----------------------------
+# GAME OVER
+# -----------------------------
+
+def end_game():
+
+    global game_over
+
+    if not game_over:
+
+        game_over = True
+
+        send_network_event_async(
+            "GAME_OVER",
+            {
+                "final_level": current_level,
+                "final_score": player["score"]
+            }
+        )
 
 # -----------------------------
 # DRAW GAME
@@ -392,15 +663,30 @@ def draw_game():
         outline="orange"
     )
 
-    # Draw all active enemies (red squares, 1 per level up to 4)
+    # Draw all active enemies (red squares)
 
     for current_enemy in active_enemies:
+
         canvas.create_rectangle(
             current_enemy["x"],
             current_enemy["y"],
             current_enemy["x"] + ENEMY_SIZE,
             current_enemy["y"] + ENEMY_SIZE,
             fill="red"
+        )
+
+    # Draw moving obstacles (purple rectangles)
+
+    for obstacle in obstacles:
+
+        canvas.create_rectangle(
+            obstacle["x"],
+            obstacle["y"],
+            obstacle["x"] + obstacle["width"],
+            obstacle["y"] + obstacle["height"],
+            fill="purple",
+            outline="darkred",
+            width=2
         )
 
     # Display score
@@ -414,13 +700,16 @@ def draw_game():
     )
 
     # Display current level
+
     canvas.create_text(
         WIDTH / 2,
         20,
-        text=f"Level: {current_level}/{MAX_LEVEL} (Enemies: {len(active_enemies)})",
+        text=f"Level: {current_level}/{MAX_LEVEL}",
         fill="darkgreen",
         font=("Arial", 14, "bold")
     )
+
+    # Display high score
 
     canvas.create_text(
         WIDTH - 90,
@@ -430,13 +719,59 @@ def draw_game():
         font=("Arial", 14, "bold")
     )
 
-    # Display game over message
+    # Display active enemies and obstacles
+
+    canvas.create_text(
+        WIDTH / 2,
+        HEIGHT - 15,
+        text=f"Enemies: {len(active_enemies)} | Obstacles: {len(obstacles)}",
+        fill="black",
+        font=("Arial", 11)
+    )
+
+    # Display level-specific instructions
+
+    if current_level == 1:
+
+        level_message = "Level 1: Avoid the enemy and collect coins!"
+
+    elif current_level == 2:
+
+        level_message = "Level 2: Watch out! Another enemy has appeared!"
+
+    elif current_level == 3:
+
+        level_message = "Level 3: Watch out for moving obstacles!"
+
+    else:
+
+        level_message = "Level 4: More obstacles and faster movement!"
+
+    canvas.create_text(
+        WIDTH / 2,
+        45,
+        text=level_message,
+        fill="darkblue",
+        font=("Arial", 11, "bold")
+    )
+
+    # Display Game Over message
 
     if game_over:
 
+        canvas.create_rectangle(
+            150,
+            175,
+            550,
+            330,
+            fill="white",
+            outline="red",
+            width=3
+        )
+
         canvas.create_text(
             WIDTH / 2,
-            HEIGHT / 2,
+            HEIGHT / 2 - 30,
             text="GAME OVER!",
             fill="red",
             font=("Arial", 32, "bold")
@@ -444,10 +779,18 @@ def draw_game():
 
         canvas.create_text(
             WIDTH / 2,
-            HEIGHT / 2 + 45,
+            HEIGHT / 2 + 15,
             text="Final Score: " + str(player["score"]),
             fill="black",
             font=("Arial", 18)
+        )
+
+        canvas.create_text(
+            WIDTH / 2,
+            HEIGHT / 2 + 50,
+            text="Click Restart Game to play again",
+            fill="darkblue",
+            font=("Arial", 12)
         )
 
 
@@ -457,7 +800,10 @@ def draw_game():
 
 def reset_game():
 
-    global game_over, current_level, active_enemies
+    global game_over
+    global current_level
+    global active_enemies
+    global obstacles
 
     # Reset player
 
@@ -465,19 +811,36 @@ def reset_game():
     player["y"] = 50
     player["score"] = 0
 
-    
-    current_level = 1
-    base_speed = ENEMY_SPEED + (selected_difficulty - 1) * 2
+    # Reset level
 
-    # Reset primary enemy (re-applying selected difficulty speed boost)
+    current_level = 1
+
+    # Calculate enemy speed based on difficulty
+
+    base_speed = ENEMY_SPEED + (
+        selected_difficulty - 1
+    ) * 2
+
+    # Reset primary enemy
+
     enemy["x"] = WIDTH - ENEMY_SIZE
     enemy["y"] = HEIGHT - ENEMY_SIZE
     enemy["speed"] = base_speed
 
     active_enemies = [enemy]
+
+    # Reset enemy queue
+
     init_enemy_queue(base_speed)
 
+    # Remove all obstacles
+
+    obstacles.clear()
+
     # Reset coin
+
+    coin["x"] = 300
+    coin["y"] = 200
 
     move_coin()
 
@@ -494,23 +857,25 @@ def reset_game():
 
 def game_loop():
 
-    if game_over:
+    if not game_over:
+
+        # Move enemies
+
+        move_enemy()
+
+        # Move obstacles
+
+        move_obstacles()
+
+        # Check collisions
+
+        check_collisions()
+
+        # Draw updated game
+
         draw_game()
-        return
 
-    # Move enemy
-
-    move_enemy()
-
-    # Check collisions
-
-    check_collisions()
-
-    # Draw updated game
-
-    draw_game()
-
-    # Repeat game loop every 100 milliseconds
+    # Schedule next game loop
 
     root.after(100, game_loop)
 
@@ -521,22 +886,51 @@ def game_loop():
 
 def main():
 
-    global root, canvas, point_multiplier, selected_difficulty, active_enemies
+    global root
+    global canvas
+    global point_multiplier
+    global selected_difficulty
+    global active_enemies
 
     # Command-line arguments
-    parser = argparse.ArgumentParser(description="Catch the Coin")
-    parser.add_argument("--difficulty", type=int, default=1, choices=[1, 2, 3, 4, 5])
+
+    parser = argparse.ArgumentParser(
+        description="Catch the Coin"
+    )
+
+    parser.add_argument(
+        "--difficulty",
+        type=int,
+        default=1,
+        choices=[1, 2, 3, 4, 5]
+    )
+
     args = parser.parse_args()
+
     selected_difficulty = args.difficulty
 
-    # Calculates the bonus score using the recursive function
-    point_multiplier = calculate_bonus(selected_difficulty)
-    base_speed = ENEMY_SPEED + (selected_difficulty - 1) * 2
+    # Calculate recursive score multiplier
+
+    point_multiplier = calculate_bonus(
+        selected_difficulty
+    )
+
+    # Calculate enemy speed
+
+    base_speed = ENEMY_SPEED + (
+        selected_difficulty - 1
+    ) * 2
+
     enemy["speed"] = base_speed
 
-    # Initialize Queue & Start Concurrent Socket Server
+    # Initialize enemy queue
+
     active_enemies = [enemy]
+
     init_enemy_queue(base_speed)
+
+    # Start background TCP server
+
     telemetry_server.start()
 
     # Create game window
@@ -562,7 +956,12 @@ def main():
 
     instructions = tk.Label(
         root,
-        text=f"Difficulty: Level {selected_difficulty} (+{point_multiplier} pts/coin) | Use arrow keys to collect coins (Max 4 Levels, +1 Enemy/Level)!",
+        text=(
+            f"Difficulty: Level {selected_difficulty} "
+            f"(+{point_multiplier} points per coin) | "
+            "Use arrow keys to collect coins and avoid "
+            "enemies and obstacles!"
+        ),
         font=("Arial", 11)
     )
 
