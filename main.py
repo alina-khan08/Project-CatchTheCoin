@@ -137,13 +137,24 @@ class GameTelemetryServer:
                 message = json.loads(data.decode("utf-8"))
 
                 with self.lock:
+                    #save live position if message is a player move
+                if message.get("type") == "PLAYER_MOVE":
+                    pid = message.get("player_id")
+                    if pid:
+                        remote_players[pid] = {
+                            "x": message.get("x", 50),
+                            "y": message.get("y", 50),
+                            "score": message.get("score", 0),}
+                        
                     self.event_log.append(message)
                     event_count = len(self.event_log)
 
                 response = {
                     "status": "ACK",
                     "logged_events": event_count,
-                    "received_type": message.get("type", "UNKNOWN")
+                    "received_type": message.get("type", "UNKNOWN"),
+                    #send back all connected players so every window updates
+                    "players": remote_players,
                 }
 
             except json.JSONDecodeError:
@@ -250,6 +261,11 @@ telemetry_server = GameTelemetryServer()
 move_history_stack = []
 #max undos per round
 undo_charges = 3
+
+#holds live coords & score of other connected players
+remote_players = {}
+#random id for this client window
+player_id = f"P{random.randint(100, 999)}"
 
 # -----------------------------
 # INITIALIZE ENEMY QUEUE
@@ -738,6 +754,19 @@ def draw_game():
         player["y"] + PLAYER_SIZE,
         fill="blue"
     )
+
+    #draw any other connected players in green
+    for pid, pdata in list(remote_players.items()):
+        canvas.create_rectangle(
+            pdata["x"], pdata["y"],
+            pdata["x"] + PLAYER_SIZE, pdata["y"] + PLAYER_SIZE,
+            fill="green", outline="darkgreen",
+        )
+        #show other players id & score above their square
+        canvas.create_text(
+            pdata["x"] + PLAYER_SIZE // 2, pdata["y"] - 8,
+            text=f"{pid} ({pdata['score']})", fill="darkgreen", font=("Arial", 9, "bold"),
+        )
 
     # Draw coin (yellow circle)
 
